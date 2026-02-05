@@ -134,10 +134,16 @@ async def proxy_handler(request: Request) -> Response:
                     async for chunk in response.aiter_bytes():
                         yield chunk
                 except (httpx.ReadError, httpx.RemoteProtocolError, Exception) as e:
-                    if await request.is_disconnected():
-                        logger.debug(f"Stream closed by client: {e}")
+                    # SSE streams commonly end with a read/protocol error when
+                    # either side closes. Treat these as normal unless there's
+                    # a meaningful error message.
+                    err_type = type(e).__name__
+                    err_msg = str(e)
+                    client_disconnected = await request.is_disconnected()
+                    if client_disconnected or not err_msg:
+                        logger.debug(f"Stream closed ({err_type}): {err_msg}")
                     else:
-                        logger.warning(f"Stream error: {e}")
+                        logger.warning(f"Stream error ({err_type}): {err_msg}")
                     # Don't re-raise - just end the stream gracefully
                 finally:
                     try:
