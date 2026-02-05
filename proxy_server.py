@@ -25,6 +25,7 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # Environment variables - optional fallback auth
 RHL_EMAIL = os.getenv("RHL_EMAIL")
@@ -91,15 +92,23 @@ async def proxy_handler(request: Request) -> Response:
     headers = dict(request.headers)
     headers["rhl-email"] = auth_email
     headers["rhl-pass"] = auth_pass
+    accept_header = headers.get("accept", "")
+    if request.method == "GET" and "text/event-stream" not in accept_header.lower():
+        headers["accept"] = "text/event-stream"
     
     # Remove headers that shouldn't be forwarded
     headers.pop("host", None)
     headers.pop("origin", None)
     headers.pop("authorization", None)  # Don't forward OAuth to backend
     
-    logger.info(f"Proxying {request.method} request to {target_url}")
-    logger.info(f"Query: {request.url.query}")
-    logger.info(f"Auth source: {auth_source}")
+    if request.method == "GET":
+        logger.debug(f"Proxying GET request to {target_url}")
+        logger.debug(f"Query: {request.url.query}")
+        logger.debug(f"Auth source: {auth_source}")
+    else:
+        logger.info(f"Proxying {request.method} request to {target_url}")
+        logger.info(f"Query: {request.url.query}")
+        logger.info(f"Auth source: {auth_source}")
     if logger.isEnabledFor(logging.DEBUG):
         safe_headers = dict(headers)
         if "rhl-email" in safe_headers:
@@ -125,7 +134,10 @@ async def proxy_handler(request: Request) -> Response:
                     async for chunk in response.aiter_bytes():
                         yield chunk
                 except (httpx.ReadError, httpx.RemoteProtocolError, Exception) as e:
-                    logger.warning(f"Stream error (client likely disconnected): {e}")
+                    if await request.is_disconnected():
+                        logger.debug(f"Stream closed by client: {e}")
+                    else:
+                        logger.warning(f"Stream error: {e}")
                     # Don't re-raise - just end the stream gracefully
                 finally:
                     try:
