@@ -10,6 +10,9 @@ cp .env.example .env
 # Set RHL_EMAIL and RHL_PASS
 
 # 3. Start with Docker Compose
+#
+# Note: docker-compose.yml expects an external network named "cloudflare".
+# Create it with: docker network create cloudflare
 docker-compose up -d
 
 # 4. View logs

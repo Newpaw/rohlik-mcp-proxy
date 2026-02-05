@@ -4,12 +4,12 @@ A Docker-based proxy MCP (Model Context Protocol) server for the Rohlik MCP serv
 
 ## Features
 
-- **Transparent Proxying**: Forwards all MCP protocol messages bidirectionally between clients and the Rohlik MCP server
+- **Transparent Proxying**: Forwards MCP protocol messages between clients and the Rohlik MCP server
 - **Authentication Injection**: Automatically injects `rhl-email` and `rhl-pass` headers from environment variables
-- **SSE/Streaming Support**: Uses Server-Sent Events (SSE) for real-time communication
+- **SSE/Streaming Support**: Streams GET responses for real-time MCP sessions
 - **Docker-based**: Easy deployment with Docker and Docker Compose
 - **Health Monitoring**: Built-in health check endpoint
-- **Connection State Management**: Properly handles streaming protocols and maintains connection state
+- **CORS Enabled**: Allows browser-based and desktop MCP clients to connect
 
 ## Prerequisites
 
@@ -35,6 +35,9 @@ RHL_PASS=your-password
 ```
 
 ### 2. Build and Run with Docker Compose
+
+Note: `docker-compose.yml` expects an external network named `cloudflare`. Create it with
+`docker network create cloudflare` or remove the `networks` section if you don't need it.
 
 ```bash
 # Build and start the proxy server
@@ -86,7 +89,8 @@ docker rm rohlik-mcp-proxy
 
 ### MCP Client Configuration
 
-Configure your MCP client (e.g., Claude Desktop, ChatGPT) to connect to the proxy:
+Configure your MCP client (e.g., Claude Desktop, ChatGPT) to connect to the proxy.
+No additional proxy authentication is required; credentials are injected server-side:
 
 ```json
 {
@@ -141,11 +145,11 @@ rohlik-mcp-proxy/
 
 ## How It Works
 
-1. **Client Connection**: MCP client connects to the proxy's SSE endpoint (`/sse`)
+1. **Client Connection**: MCP client connects to the proxy at `/mcp` (GET for streaming, POST for calls)
 2. **Request Forwarding**: Proxy receives MCP requests from the client
 3. **Header Injection**: Proxy adds authentication headers (`rhl-email`, `rhl-pass`) to each request
 4. **Backend Communication**: Proxy forwards the authenticated request to Rohlik MCP server
-5. **Response Streaming**: Proxy streams the response back to the client
+5. **Response Handling**: Proxy streams GET responses and returns POST/other responses
 6. **Bidirectional Flow**: Process repeats for all subsequent requests
 
 ```
@@ -173,7 +177,7 @@ Docker Compose automatically monitors this endpoint and restarts the container i
 
 - **Credentials Storage**: Never commit your `.env` file with real credentials to version control
 - **Network Security**: For production use, consider running the proxy behind a reverse proxy with HTTPS
-- **Access Control**: The proxy exposes authentication credentials only to the backend server
+- **Access Control**: No additional authentication is enforced by the proxy; restrict access at the network or reverse proxy level
 - **Password Safety**: Credentials are passed via environment variables and HTTP headers (ensure HTTPS in production)
 
 ## Troubleshooting
@@ -199,7 +203,7 @@ docker-compose ps
 curl http://localhost:8000/health
 ```
 
-### Authentication errors
+### Rohlik authentication errors
 
 ```bash
 # Verify credentials are set correctly
