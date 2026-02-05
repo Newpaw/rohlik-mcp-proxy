@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
     image: rohlik-mcp-proxy:latest
-    container_name: rohlik-mcp-proxy
+    container_name: rohlik-mcp-proxy-base64
     ports:
       - "8000:8000"
     environment:
