@@ -23,3 +23,9 @@ services:
     labels:
       - "com.rohlik.mcp.proxy=true"
       - "com.rohlik.mcp.version=0.1.0"
+    networks:
+      - cloudflare
+
+networks:
+  cloudflare:
+    external: true
