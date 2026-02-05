@@ -1,0 +1,11 @@
+[project]
+name = "rohlik-mcp-proxy"
+version = "0.1.0"
+description = "Docker-based proxy MCP server for Rohlik MCP service with authentication header injection"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "fastmcp>=3.0.0b1",
+    "httpx>=0.27.0",
+    "starlette>=0.37.0",
+]

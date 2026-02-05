@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "rohlik": {
+      "url": "http://localhost:8000/sse",
+      "transport": "sse",
+      "description": "Rohlik MCP Proxy - Browse products and manage shopping cart"
+    }
+  }
+}
