@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "rohlik": {
-      "url": "http://localhost:8000/mcp",
+      "url": "http://localhost:8000/mcp/<base64url-token>",
       "transport": "streamable-http",
       "description": "Rohlik MCP Proxy - Browse products and manage shopping cart"
     }

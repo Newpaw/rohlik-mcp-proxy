@@ -6,6 +6,7 @@ a full MCP client connection.
 """
 
 import asyncio
+import base64
 import httpx
 
 
@@ -48,7 +49,8 @@ async def test_mcp_endpoint():
     async with httpx.AsyncClient(timeout=5.0) as client:
         try:
             # Just test if the endpoint responds (may fail auth at backend)
-            response = await client.get("http://localhost:8000/mcp")
+            token = base64.urlsafe_b64encode(b"email@gmail.com:password").decode()
+            response = await client.get(f"http://localhost:8000/mcp/{token}")
             print(f"  Status: {response.status_code}")
             print(f"  Headers: {dict(response.headers)}")
             # Any response means the proxy is working
