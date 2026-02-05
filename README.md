@@ -48,7 +48,7 @@ docker-compose down
 ```
 
 The proxy server will be available at:
-- **MCP SSE Endpoint**: `http://localhost:8000/sse`
+- **MCP Endpoint**: `http://localhost:8000/mcp`
 - **Health Check**: `http://localhost:8000/health`
 - **Info**: `http://localhost:8000/`
 
@@ -92,8 +92,8 @@ Configure your MCP client (e.g., Claude Desktop, ChatGPT) to connect to the prox
 {
   "mcpServers": {
     "rohlik": {
-      "url": "http://localhost:8000/sse",
-      "transport": "sse"
+      "url": "http://localhost:8000/mcp",
+      "transport": "streamable-http"
     }
   }
 }
@@ -101,12 +101,10 @@ Configure your MCP client (e.g., Claude Desktop, ChatGPT) to connect to the prox
 
 Or for `fastmcp` client:
 
-```python
-from fastmcp import Client
+Or using MCP Inspector:
 
-async with Client("http://localhost:8000/sse") as client:
-    tools = await client.list_tools()
-    print(tools)
+```bash
+npx @modelcontextprotocol/inspector http://localhost:8000/mcp
 ```
 
 ## Development
@@ -154,7 +152,7 @@ rohlik-mcp-proxy/
 ┌─────────────┐         ┌──────────────────┐         ┌─────────────────┐
 │             │         │                  │         │                 │
 │ MCP Client  │ <-----> │  Rohlik Proxy    │ <-----> │ Rohlik MCP      │
-│             │   SSE   │  (adds headers)  │  HTTPS  │ Backend Server  │
+│             │  HTTP   │  (adds headers)  │  HTTPS  │ Backend Server  │
 │             │         │                  │         │                 │
 └─────────────┘         └──────────────────┘         └─────────────────┘
                         Port 8000                    mcp.rohlik.cz

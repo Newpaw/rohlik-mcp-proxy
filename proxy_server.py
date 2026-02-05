@@ -1,22 +1,26 @@
 """
 Rohlik MCP Proxy Server
 
-A proxy server that forwards MCP requests to the Rohlik MCP service
+A reverse proxy that forwards MCP requests to the Rohlik MCP service
 while injecting authentication headers from environment variables.
 """
 
 import os
-import asyncio
-from typing import Optional
-from fastmcp import FastMCP
-from fastmcp.server.providers.proxy import ProxyClient
-from starlette.requests import Request
-from starlette.responses import Response, PlainTextResponse
-import httpx
 import logging
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import Response, PlainTextResponse, StreamingResponse
+from starlette.routing import Route
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
+import httpx
+import uvicorn
 
 # Configure logging
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
 logger = logging.getLogger(__name__)
 
 # Environment variables - validate early to ensure type safety
@@ -37,141 +41,157 @@ logger.info(f"Rohlik MCP Proxy configured for {ROHLIK_MCP_URL}")
 logger.info(f"Using authentication for: {RHL_EMAIL}")
 
 
-class RohlikProxyClient:
-    """Custom HTTP client that injects Rohlik authentication headers."""
-    
-    def __init__(self, url: str, email: str, password: str):
-        self.url = url
-        self.headers = {
-            "rhl-email": email,
-            "rhl-pass": password,
-        }
-        self.client = httpx.AsyncClient(timeout=60.0)
-    
-    async def proxy_request(self, request_data: bytes) -> bytes:
-        """Forward MCP request with authentication headers."""
-        response = await self.client.post(
-            self.url,
-            content=request_data,
-            headers={
-                **self.headers,
-                "Content-Type": "application/json",
-            },
-        )
-        response.raise_for_status()
-        return response.content
-    
-    async def close(self):
-        """Close the HTTP client."""
-        await self.client.aclose()
-
-
-# Create FastMCP server
-mcp = FastMCP(
-    name="RohlikProxy",
-    instructions="""
-    This is a proxy server for the Rohlik MCP service.
-    It forwards all MCP requests to the Rohlik backend while
-    handling authentication automatically.
-    
-    Use the available tools to browse products, manage your cart,
-    and place orders on Rohlik.
-    """,
-)
-
-# Store proxy client for custom routing
-rohlik_client: Optional[RohlikProxyClient] = None
-
-
-@mcp.custom_route("/sse", methods=["GET", "POST"])
-async def sse_proxy(request: Request) -> Response:
+async def proxy_handler(request: Request) -> Response:
     """
-    Proxy SSE endpoint that forwards requests to Rohlik MCP
+    Main proxy handler that forwards all requests to Rohlik MCP
     with authentication headers injected.
+    No OAuth required - credentials are injected from environment variables.
     """
-    global rohlik_client
+    # Build the target URL
+    target_url = ROHLIK_MCP_URL
     
-    if rohlik_client is None:
-        rohlik_client = RohlikProxyClient(
-            ROHLIK_MCP_URL,
-            RHL_EMAIL,
-            RHL_PASS,
-        )
+    # Get query parameters from the original request
+    if request.url.query:
+        target_url = f"{target_url}?{request.url.query}"
     
-    # For SSE, we need to handle streaming
-    if request.method == "GET":
-        # Forward GET request for SSE connection
-        async def event_stream():
-            async with httpx.AsyncClient(timeout=None) as client:
-                async with client.stream(
-                    "GET",
-                    ROHLIK_MCP_URL,
-                    headers={
-                        "rhl-email": RHL_EMAIL,
-                        "rhl-pass": RHL_PASS,
-                        "Accept": "text/event-stream",
-                    },
-                ) as response:
+    # Prepare headers - copy all headers from client and add authentication
+    headers = dict(request.headers)
+    headers["rhl-email"] = RHL_EMAIL
+    headers["rhl-pass"] = RHL_PASS
+    
+    # Remove headers that shouldn't be forwarded
+    headers.pop("host", None)
+    headers.pop("origin", None)
+    headers.pop("authorization", None)  # Don't forward OAuth to backend
+    
+    logger.info(f"Proxying {request.method} request to {target_url}")
+    logger.info(f"Query: {request.url.query}")
+    logger.info(f"Auth headers being sent - rhl-email: {RHL_EMAIL}, rhl-pass: {'*' * len(RHL_PASS)}")
+    logger.debug(f"All headers: {headers}")
+    
+    async with httpx.AsyncClient(timeout=None, follow_redirects=True) as client:
+        if request.method == "GET":
+            # For GET requests, stream the response (used for SSE)
+            req = client.build_request(
+                method="GET",
+                url=target_url,
+                headers=headers,
+            )
+            
+            response = await client.send(req, stream=True)
+            
+            # Create streaming response with proper error handling
+            async def stream_response():
+                try:
                     async for chunk in response.aiter_bytes():
                         yield chunk
+                except (httpx.ReadError, httpx.RemoteProtocolError, Exception) as e:
+                    logger.warning(f"Stream error (client likely disconnected): {e}")
+                    # Don't re-raise - just end the stream gracefully
+                finally:
+                    try:
+                        await response.aclose()
+                    except Exception as e:
+                        logger.debug(f"Error closing response: {e}")
+            
+            # Prepare response headers
+            response_headers = dict(response.headers)
+            # Ensure we don't send transfer-encoding headers as Starlette handles it
+            response_headers.pop("transfer-encoding", None)
+            response_headers.pop("content-length", None)
+            
+            return StreamingResponse(
+                stream_response(),
+                status_code=response.status_code,
+                headers=response_headers,
+            )
+            
+        elif request.method == "POST":
+            # For POST requests, forward the body
+            body = await request.body()
+            
+            logger.debug(f"POST body: {body[:200]}")  # Log first 200 bytes
+            
+            response = await client.post(
+                target_url,
+                content=body,
+                headers=headers,
+            )
+            
+            logger.info(f"Response status: {response.status_code}")
+            logger.debug(f"Response body: {response.text[:200]}")  # Log first 200 chars
+            
+            return Response(
+                content=response.content,
+                status_code=response.status_code,
+                headers=dict(response.headers),
+            )
         
-        from starlette.responses import StreamingResponse
-        return StreamingResponse(
-            event_stream(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-            },
-        )
-    
-    # Handle POST request
-    # Forward POST request with authentication
-    body = await request.body()
-    
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        response = await client.post(
-            ROHLIK_MCP_URL,
-            content=body,
-            headers={
-                "rhl-email": RHL_EMAIL,
-                "rhl-pass": RHL_PASS,
-                "Content-Type": request.headers.get("Content-Type", "application/json"),
-            },
-        )
-        
-        return Response(
-            content=response.content,
-            status_code=response.status_code,
-            headers=dict(response.headers),
-        )
+        else:
+            # For other methods, just forward as-is
+            body = await request.body()
+            
+            response = await client.request(
+                method=request.method,
+                url=target_url,
+                content=body,
+                headers=headers,
+            )
+            
+            return Response(
+                content=response.content,
+                status_code=response.status_code,
+                headers=dict(response.headers),
+            )
 
 
-@mcp.custom_route("/health", methods=["GET"])
 async def health_check(request: Request) -> PlainTextResponse:
     """Health check endpoint for monitoring."""
     return PlainTextResponse("OK")
 
 
-@mcp.custom_route("/", methods=["GET"])
-async def root(request: Request) -> PlainTextResponse:
+async def root_handler(request: Request) -> PlainTextResponse:
     """Root endpoint with service information."""
     return PlainTextResponse(
         f"Rohlik MCP Proxy Server\n"
         f"Proxying to: {ROHLIK_MCP_URL}\n"
-        f"MCP SSE Endpoint: /sse\n"
+        f"MCP Endpoint: /mcp\n"
         f"Health Check: /health\n"
+        f"\n"
+        f"Use this proxy URL in your MCP client:\n"
+        f"http://localhost:8000/mcp\n"
     )
 
 
+# Create Starlette app with CORS middleware
+app = Starlette(
+    debug=True,
+    routes=[
+        Route("/", root_handler, methods=["GET"]),
+        Route("/health", health_check, methods=["GET"]),
+        Route("/mcp", proxy_handler, methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]),
+    ],
+    middleware=[
+        Middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    ],
+)
+
+
 if __name__ == "__main__":
-    # Run with HTTP transport using SSE
     logger.info("Starting Rohlik MCP Proxy Server...")
     logger.info("Server will be available at http://0.0.0.0:8000")
-    logger.info("MCP SSE endpoint: http://0.0.0.0:8000/sse")
+    logger.info("MCP endpoint: http://0.0.0.0:8000/mcp")
+    logger.info(f"Forwarding to: {ROHLIK_MCP_URL}")
     
-    mcp.run(
-        transport="sse",
+    uvicorn.run(
+        app,
         host="0.0.0.0",
         port=8000,
+        log_level="info",
     )

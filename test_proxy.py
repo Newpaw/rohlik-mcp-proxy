@@ -42,23 +42,23 @@ async def test_root_endpoint():
             return False
 
 
-async def test_sse_endpoint_headers():
-    """Test that SSE endpoint is accessible."""
-    print("\nTesting SSE endpoint accessibility...")
+async def test_mcp_endpoint():
+    """Test that MCP endpoint is accessible."""
+    print("\nTesting MCP endpoint accessibility...")
     async with httpx.AsyncClient(timeout=5.0) as client:
         try:
             # Just test if the endpoint responds (may fail auth at backend)
-            response = await client.get("http://localhost:8000/sse")
+            response = await client.get("http://localhost:8000/mcp")
             print(f"  Status: {response.status_code}")
             print(f"  Headers: {dict(response.headers)}")
             # Any response means the proxy is working
-            print("  ✓ SSE endpoint is accessible")
+            print("  ✓ MCP endpoint is accessible")
             return True
         except httpx.TimeoutException:
-            print("  ⚠ SSE endpoint timeout (expected for stream)")
+            print("  ⚠ MCP endpoint timeout (expected for stream)")
             return True
         except Exception as e:
-            print(f"  ✗ SSE endpoint failed: {e}")
+            print(f"  ✗ MCP endpoint failed: {e}")
             return False
 
 
@@ -78,7 +78,7 @@ async def main():
     # Run tests
     results.append(await test_health_endpoint())
     results.append(await test_root_endpoint())
-    results.append(await test_sse_endpoint_headers())
+    results.append(await test_mcp_endpoint())
     
     # Summary
     print("\n" + "=" * 60)
