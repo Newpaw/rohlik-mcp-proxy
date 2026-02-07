@@ -19,6 +19,19 @@ from starlette.middleware.cors import CORSMiddleware
 import httpx
 import uvicorn
 
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    """Parse an environment flag like 1/0, true/false, yes/no."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "y", "on"}:
+        return True
+    if value in {"0", "false", "no", "n", "off"}:
+        return False
+    return default
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -26,6 +39,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
+ACCESS_LOG_ENABLED = _env_flag("ACCESS_LOG", True)
+if not ACCESS_LOG_ENABLED:
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
 
 # Environment variables - optional fallback auth
 RHL_EMAIL = os.getenv("RHL_EMAIL")
@@ -254,4 +270,5 @@ if __name__ == "__main__":
         host="0.0.0.0",
         port=8000,
         log_level="info",
+        access_log=ACCESS_LOG_ENABLED,
     )
