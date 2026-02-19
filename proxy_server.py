@@ -158,8 +158,20 @@ async def _auth_guard(request: Request) -> Response | None:
         return PlainTextResponse("OAuth is enabled but JWKS is not configured", status_code=500)
 
     try:
-        _verify_bearer_token(request.headers.get("authorization", ""))
-        return None
+        # Primary: standard OAuth header
+        authz = request.headers.get("authorization", "")
+        if authz and authz.lower().startswith("bearer "):
+            _verify_bearer_token(authz)
+            return None
+
+        # Cloudflare Access often forwards a JWT assertion in this header
+        cf_jwt = request.headers.get("cf-access-jwt-assertion", "").strip()
+        if cf_jwt:
+            _verify_bearer_token(f"Bearer {cf_jwt}")
+            return None
+
+        raise ValueError("Missing Bearer token")
+
     except Exception as exc:
         # Keep error generic; don't leak parsing details.
         logger.info(f"Unauthorized request: {type(exc).__name__}")

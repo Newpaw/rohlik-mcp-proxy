@@ -171,19 +171,64 @@ Docker Compose automatically monitors this endpoint and restarts the container i
 
 If your MCP client can only connect via a public URL (e.g. **ChatGPT web UI**), you should protect this proxy with OAuth/OIDC.
 
-This proxy can act as an OAuth **Resource Server**: it validates a **Bearer JWT** (`Authorization: Bearer …`) using a JWKS endpoint.
+This proxy can act as an OAuth **Resource Server**: it validates a JWT using a JWKS endpoint.
+
+Supported headers:
+- Standard: `Authorization: Bearer …`
+- Cloudflare Access: `CF-Access-Jwt-Assertion: …` (JWT only; no `Bearer` prefix)
 
 ### Environment variables
 
 - `OAUTH_REQUIRED` (default: `false`) — set to `true`/`1` to enforce auth on `/mcp*`
-- `OAUTH_JWKS_URL` — JWKS URL (e.g. `https://issuer/.well-known/jwks.json`)
-- `OAUTH_ISSUER` (optional) — expected `iss`
-- `OAUTH_AUDIENCE` (optional) — expected `aud`
+- `OAUTH_JWKS_URL` — JWKS URL (public keys)
+- `OAUTH_ISSUER` (optional) — expected `iss` claim
+- `OAUTH_AUDIENCE` (optional) — expected `aud` claim (recommended)
 - `OAUTH_AUTH_SERVERS` (optional) — comma-separated auth server issuer URLs for discovery
 
 When enabled, unauthorized requests receive `401 Unauthorized`.
 
 The proxy also exposes `/.well-known/oauth-protected-resource` (RFC 9728) with basic metadata.
+
+### Cloudflare Access (Zero Trust) setup
+
+If you already expose this proxy via **Cloudflare Tunnel + Access** (recommended for ChatGPT web UI), configure JWT validation like this:
+
+1) In Cloudflare Zero Trust, create (or use) an **Access Application** that protects your public hostname/path for the proxy (e.g. `https://rohlik-mcp.example.com/mcp*`).
+
+2) Note your **Team domain** (aka *Access domain*), usually:
+
+- `https://<TEAM_NAME>.cloudflareaccess.com`
+
+3) Get the **Application Audience (AUD)** for your Access Application.
+
+- In the Access Application details, Cloudflare shows an **AUD** (UUID-like string). This becomes the `aud` claim in Access JWTs.
+
+4) Configure this proxy to verify Cloudflare Access JWTs:
+
+- `OAUTH_REQUIRED=1`
+- `OAUTH_JWKS_URL=https://<TEAM_NAME>.cloudflareaccess.com/cdn-cgi/access/certs`
+- `OAUTH_ISSUER=https://<TEAM_NAME>.cloudflareaccess.com`
+- `OAUTH_AUDIENCE=<YOUR_ACCESS_APP_AUD>`
+
+5) Make sure Cloudflare Access forwards the JWT assertion header to your origin container.
+
+Cloudflare Access injects:
+- `CF-Access-Jwt-Assertion: <JWT>`
+
+This proxy accepts either that header **or** a standard `Authorization: Bearer <JWT>`.
+
+#### Docker / Cloudflare (same network) example
+
+Your setup:
+- `cloudflared` (tunnel) container
+- `cloudflare-access` (Zero Trust) container (if you run it separately)
+- `rohlik-mcp-proxy` container
+
+All on the same Docker network; Cloudflare routes public traffic → your tunnel → origin `rohlik-mcp-proxy:8000`.
+
+Inside `docker-compose.yml`, add the `OAUTH_*` env vars to the `rohlik-mcp-proxy` service.
+
+> Important: With Access in front, you can keep `RHL_EMAIL`/`RHL_PASS` only inside the proxy container (never in URLs). Even if your public URL leaks, Cloudflare Access will block unauthorized calls.
 
 ## Security Considerations
 
