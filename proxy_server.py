@@ -10,6 +10,13 @@ import os
 import logging
 import base64
 import binascii
+import json
+import time
+from typing import Any
+
+import jwt  # PyJWT
+from jwt import PyJWKClient
+
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response, PlainTextResponse, StreamingResponse
@@ -48,7 +55,24 @@ RHL_EMAIL = os.getenv("RHL_EMAIL")
 RHL_PASS = os.getenv("RHL_PASS")
 ROHLIK_MCP_URL: str = os.getenv("ROHLIK_MCP_URL", "https://mcp.rohlik.cz/mcp")
 
+# Optional OAuth/OIDC protection for the proxy itself.
+# Use this when your MCP client (e.g. ChatGPT web UI) can do OAuth.
+OAUTH_REQUIRED = _env_flag("OAUTH_REQUIRED", False)
+OAUTH_JWKS_URL = os.getenv("OAUTH_JWKS_URL")  # e.g. https://issuer/.well-known/jwks.json
+OAUTH_ISSUER = os.getenv("OAUTH_ISSUER")      # optional strict check
+OAUTH_AUDIENCE = os.getenv("OAUTH_AUDIENCE")  # optional strict check
+# For discovery (RFC 9728) — helps clients know which authorization server to use.
+OAUTH_AUTH_SERVERS = [s.strip() for s in (os.getenv("OAUTH_AUTH_SERVERS") or "").split(",") if s.strip()]
+
+_jwk_client: PyJWKClient | None = None
+_jwk_client_inited_at = 0.0
+
 logger.info(f"Rohlik MCP Proxy configured for {ROHLIK_MCP_URL}")
+if OAUTH_REQUIRED:
+    if not OAUTH_JWKS_URL:
+        logger.warning("OAUTH_REQUIRED=1 but OAUTH_JWKS_URL is not set — auth will fail closed.")
+    else:
+        logger.info("OAuth protection is ENABLED (OAUTH_REQUIRED=1)")
 if RHL_EMAIL and RHL_PASS:
     logger.info("Default authentication loaded from environment variables")
 else:
@@ -73,6 +97,75 @@ def _decode_auth_token(auth_b64: str) -> tuple[str, str]:
     return email, password
 
 
+def _get_jwk_client() -> PyJWKClient:
+    """Get (and periodically refresh) the JWK client."""
+    global _jwk_client, _jwk_client_inited_at
+    if not OAUTH_JWKS_URL:
+        raise RuntimeError("OAUTH_JWKS_URL is not set")
+
+    now = time.time()
+    # Re-init every 10 minutes to pick up key rotation.
+    if _jwk_client is None or (now - _jwk_client_inited_at) > 600:
+        _jwk_client = PyJWKClient(OAUTH_JWKS_URL)
+        _jwk_client_inited_at = now
+    return _jwk_client
+
+
+def _verify_bearer_token(authz: str) -> dict[str, Any]:
+    """Verify an OAuth/OIDC Bearer token (JWT) using JWKS."""
+    if not authz or not authz.lower().startswith("bearer "):
+        raise ValueError("Missing Bearer token")
+    token = authz.split(" ", 1)[1].strip()
+    if not token:
+        raise ValueError("Missing Bearer token")
+
+    jwk_client = _get_jwk_client()
+    signing_key = jwk_client.get_signing_key_from_jwt(token)
+
+    options = {
+        "verify_signature": True,
+        "verify_exp": True,
+        "verify_aud": bool(OAUTH_AUDIENCE),
+        "verify_iss": bool(OAUTH_ISSUER),
+    }
+
+    return jwt.decode(
+        token,
+        signing_key.key,
+        algorithms=["RS256", "ES256", "EdDSA"],
+        audience=OAUTH_AUDIENCE,
+        issuer=OAUTH_ISSUER,
+        options=options,
+    )
+
+
+def _should_authenticate(request: Request) -> bool:
+    if request.method == "OPTIONS":
+        return False
+    path = request.url.path
+    # Protect only the MCP routes.
+    return path == "/mcp" or path.startswith("/mcp/")
+
+
+async def _auth_guard(request: Request) -> Response | None:
+    """Return a 401/403 Response if auth fails; otherwise None."""
+    if not OAUTH_REQUIRED:
+        return None
+    if not _should_authenticate(request):
+        return None
+
+    if not OAUTH_JWKS_URL:
+        return PlainTextResponse("OAuth is enabled but JWKS is not configured", status_code=500)
+
+    try:
+        _verify_bearer_token(request.headers.get("authorization", ""))
+        return None
+    except Exception as exc:
+        # Keep error generic; don't leak parsing details.
+        logger.info(f"Unauthorized request: {type(exc).__name__}")
+        return PlainTextResponse("Unauthorized", status_code=401, headers={"WWW-Authenticate": "Bearer"})
+
+
 async def proxy_handler(request: Request) -> Response:
     """
     Main proxy handler that forwards all requests to Rohlik MCP
@@ -80,6 +173,10 @@ async def proxy_handler(request: Request) -> Response:
     No OAuth required - credentials are injected from the URL path token
     or environment variables when configured.
     """
+    auth_fail = await _auth_guard(request)
+    if auth_fail is not None:
+        return auth_fail
+
     # Build the target URL
     target_url = ROHLIK_MCP_URL
     
@@ -225,16 +322,29 @@ async def health_check(request: Request) -> PlainTextResponse:
 
 async def root_handler(request: Request) -> PlainTextResponse:
     """Root endpoint with service information."""
+    auth_status = "ENABLED" if OAUTH_REQUIRED else "disabled"
     return PlainTextResponse(
         f"Rohlik MCP Proxy Server\n"
         f"Proxying to: {ROHLIK_MCP_URL}\n"
+        f"OAuth protection: {auth_status}\n"
         f"MCP Endpoint (env): /mcp\n"
         f"MCP Endpoint (path): /mcp/<base64url(email:password)>\n"
         f"Health Check: /health\n"
-        f"\n"
-        f"Use this proxy URL in your MCP client:\n"
-        f"http://localhost:8000/mcp/<base64url(email:password)>\n"
     )
+
+
+async def oauth_protected_resource(request: Request) -> Response:
+    """OAuth 2.0 Protected Resource Metadata (RFC 9728)."""
+    # Minimal metadata to help MCP clients discover the auth server.
+    # If you don't use discovery, you can ignore this endpoint.
+    base = str(request.base_url).rstrip("/")
+    data = {
+        "resource": base,
+        "authorization_servers": OAUTH_AUTH_SERVERS,
+        "bearer_methods_supported": ["header"],
+        "resource_documentation": base + "/",
+    }
+    return Response(content=json.dumps(data), media_type="application/json")
 
 
 # Create Starlette app with CORS middleware
@@ -243,6 +353,7 @@ app = Starlette(
     routes=[
         Route("/", root_handler, methods=["GET"]),
         Route("/health", health_check, methods=["GET"]),
+        Route("/.well-known/oauth-protected-resource", oauth_protected_resource, methods=["GET"]),
         Route("/mcp", proxy_handler, methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]),
         Route("/mcp/{auth_b64}", proxy_handler, methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]),
     ],
