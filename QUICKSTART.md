@@ -3,19 +3,19 @@
 ## Start the Proxy
 
 ```bash
-# 1. Create environment file
-cp .env.example .env
+# 1. Generate a base64url token
+python - <<'PY'
+import base64
+print(base64.urlsafe_b64encode(b"email@gmail.com:password").decode())
+PY
 
-# 2. Edit .env with your Rohlik credentials
-# Set RHL_EMAIL and RHL_PASS
-
-# 3. Start with Docker Compose
+# 2. Start with Docker Compose
 #
 # Note: docker-compose.yml expects an external network named "cloudflare".
 # Create it with: docker network create cloudflare
 docker-compose up -d
 
-# 4. View logs
+# 3. View logs
 docker-compose logs -f rohlik-mcp-proxy
 ```
 
@@ -23,7 +23,7 @@ docker-compose logs -f rohlik-mcp-proxy
 
 ```bash
 # Use the MCP Inspector to test
-npx @modelcontextprotocol/inspector http://localhost:8000/mcp
+npx @modelcontextprotocol/inspector http://localhost:8000/mcp/<base64url-token>
 ```
 
 ## Use in Claude Desktop
@@ -34,7 +34,7 @@ Add to your Claude Desktop config (~/.config/Claude/claude_desktop_config.json):
 {
   "mcpServers": {
     "rohlik": {
-      "url": "http://localhost:8000/mcp",
+      "url": "http://localhost:8000/mcp/<base64url-token>",
       "transport": "streamable-http"
     }
   }
@@ -60,9 +60,12 @@ curl http://localhost:8000/
 docker-compose logs -f rohlik-mcp-proxy
 ```
 
-### Verify environment variables are set
+### Verify your base64url token
 ```bash
-docker-compose exec rohlik-mcp-proxy env | grep RHL_
+python - <<'PY'
+import base64
+print(base64.urlsafe_b64decode(b"<base64url-token>").decode())
+PY
 ```
 
 ## Stop the Proxy

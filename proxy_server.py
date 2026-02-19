@@ -2,11 +2,14 @@
 Rohlik MCP Proxy Server
 
 A reverse proxy that forwards MCP requests to the Rohlik MCP service
-while injecting authentication headers from environment variables.
+while injecting authentication headers from a base64url path token
+(with optional environment variable fallback).
 """
 
 import os
 import logging
+import base64
+import binascii
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response, PlainTextResponse, StreamingResponse
@@ -16,36 +19,66 @@ from starlette.middleware.cors import CORSMiddleware
 import httpx
 import uvicorn
 
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    """Parse an environment flag like 1/0, true/false, yes/no."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "y", "on"}:
+        return True
+    if value in {"0", "false", "no", "n", "off"}:
+        return False
+    return default
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+ACCESS_LOG_ENABLED = _env_flag("ACCESS_LOG", True)
+if not ACCESS_LOG_ENABLED:
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
 
-# Environment variables - validate early to ensure type safety
-_rhl_email = os.getenv("RHL_EMAIL")
-_rhl_pass = os.getenv("RHL_PASS")
-
-if not _rhl_email or not _rhl_pass:
-    raise ValueError(
-        "Missing required environment variables: RHL_EMAIL and RHL_PASS must be set"
-    )
-
-# Now we can safely assign as non-None strings
-RHL_EMAIL: str = _rhl_email
-RHL_PASS: str = _rhl_pass
+# Environment variables - optional fallback auth
+RHL_EMAIL = os.getenv("RHL_EMAIL")
+RHL_PASS = os.getenv("RHL_PASS")
 ROHLIK_MCP_URL: str = os.getenv("ROHLIK_MCP_URL", "https://mcp.rohlik.cz/mcp")
 
 logger.info(f"Rohlik MCP Proxy configured for {ROHLIK_MCP_URL}")
-logger.info(f"Using authentication for: {RHL_EMAIL}")
+if RHL_EMAIL and RHL_PASS:
+    logger.info("Default authentication loaded from environment variables")
+else:
+    logger.info("No default authentication found; expecting base64 credentials in URL path")
+
+
+def _decode_auth_token(auth_b64: str) -> tuple[str, str]:
+    """Decode a base64url token in the form email:password."""
+    padding = "=" * (-len(auth_b64) % 4)
+    try:
+        decoded = base64.urlsafe_b64decode((auth_b64 + padding).encode("ascii")).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError):
+        raise ValueError("Invalid base64 credentials")
+
+    if ":" not in decoded:
+        raise ValueError("Invalid credential format. Expected email:password.")
+
+    email, password = decoded.split(":", 1)
+    if not email or not password:
+        raise ValueError("Invalid credential format. Expected email:password.")
+
+    return email, password
 
 
 async def proxy_handler(request: Request) -> Response:
     """
     Main proxy handler that forwards all requests to Rohlik MCP
     with authentication headers injected.
-    No OAuth required - credentials are injected from environment variables.
+    No OAuth required - credentials are injected from the URL path token
+    or environment variables when configured.
     """
     # Build the target URL
     target_url = ROHLIK_MCP_URL
@@ -54,20 +87,51 @@ async def proxy_handler(request: Request) -> Response:
     if request.url.query:
         target_url = f"{target_url}?{request.url.query}"
     
+    auth_b64 = request.path_params.get("auth_b64")
+    auth_source = "path"
+    if auth_b64:
+        try:
+            auth_email, auth_pass = _decode_auth_token(auth_b64)
+        except ValueError as exc:
+            return PlainTextResponse(str(exc), status_code=400)
+    else:
+        if not (RHL_EMAIL and RHL_PASS):
+            return PlainTextResponse(
+                "Missing credentials. Provide base64 credentials in the URL path as "
+                "/mcp/{token} or set RHL_EMAIL/RHL_PASS.",
+                status_code=400,
+            )
+        auth_email, auth_pass = RHL_EMAIL, RHL_PASS
+        auth_source = "env"
+
     # Prepare headers - copy all headers from client and add authentication
     headers = dict(request.headers)
-    headers["rhl-email"] = RHL_EMAIL
-    headers["rhl-pass"] = RHL_PASS
+    headers["rhl-email"] = auth_email
+    headers["rhl-pass"] = auth_pass
+    accept_header = headers.get("accept", "")
+    if request.method == "GET" and "text/event-stream" not in accept_header.lower():
+        headers["accept"] = "text/event-stream"
     
     # Remove headers that shouldn't be forwarded
     headers.pop("host", None)
     headers.pop("origin", None)
     headers.pop("authorization", None)  # Don't forward OAuth to backend
     
-    logger.info(f"Proxying {request.method} request to {target_url}")
-    logger.info(f"Query: {request.url.query}")
-    logger.info(f"Auth headers being sent - rhl-email: {RHL_EMAIL}, rhl-pass: {'*' * len(RHL_PASS)}")
-    logger.debug(f"All headers: {headers}")
+    if request.method == "GET":
+        logger.debug(f"Proxying GET request to {target_url}")
+        logger.debug(f"Query: {request.url.query}")
+        logger.debug(f"Auth source: {auth_source}")
+    else:
+        logger.info(f"Proxying {request.method} request to {target_url}")
+        logger.info(f"Query: {request.url.query}")
+        logger.info(f"Auth source: {auth_source}")
+    if logger.isEnabledFor(logging.DEBUG):
+        safe_headers = dict(headers)
+        if "rhl-email" in safe_headers:
+            safe_headers["rhl-email"] = "***"
+        if "rhl-pass" in safe_headers:
+            safe_headers["rhl-pass"] = "***"
+        logger.debug(f"All headers: {safe_headers}")
     
     async with httpx.AsyncClient(timeout=None, follow_redirects=True) as client:
         if request.method == "GET":
@@ -86,7 +150,16 @@ async def proxy_handler(request: Request) -> Response:
                     async for chunk in response.aiter_bytes():
                         yield chunk
                 except (httpx.ReadError, httpx.RemoteProtocolError, Exception) as e:
-                    logger.warning(f"Stream error (client likely disconnected): {e}")
+                    # SSE streams commonly end with a read/protocol error when
+                    # either side closes. Treat these as normal unless there's
+                    # a meaningful error message.
+                    err_type = type(e).__name__
+                    err_msg = str(e)
+                    client_disconnected = await request.is_disconnected()
+                    if client_disconnected or not err_msg:
+                        logger.debug(f"Stream closed ({err_type}): {err_msg}")
+                    else:
+                        logger.warning(f"Stream error ({err_type}): {err_msg}")
                     # Don't re-raise - just end the stream gracefully
                 finally:
                     try:
@@ -155,11 +228,12 @@ async def root_handler(request: Request) -> PlainTextResponse:
     return PlainTextResponse(
         f"Rohlik MCP Proxy Server\n"
         f"Proxying to: {ROHLIK_MCP_URL}\n"
-        f"MCP Endpoint: /mcp\n"
+        f"MCP Endpoint (env): /mcp\n"
+        f"MCP Endpoint (path): /mcp/<base64url(email:password)>\n"
         f"Health Check: /health\n"
         f"\n"
         f"Use this proxy URL in your MCP client:\n"
-        f"http://localhost:8000/mcp\n"
+        f"http://localhost:8000/mcp/<base64url(email:password)>\n"
     )
 
 
@@ -170,6 +244,7 @@ app = Starlette(
         Route("/", root_handler, methods=["GET"]),
         Route("/health", health_check, methods=["GET"]),
         Route("/mcp", proxy_handler, methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]),
+        Route("/mcp/{auth_b64}", proxy_handler, methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]),
     ],
     middleware=[
         Middleware(
@@ -186,7 +261,8 @@ app = Starlette(
 if __name__ == "__main__":
     logger.info("Starting Rohlik MCP Proxy Server...")
     logger.info("Server will be available at http://0.0.0.0:8000")
-    logger.info("MCP endpoint: http://0.0.0.0:8000/mcp")
+    logger.info("MCP endpoint (env): http://0.0.0.0:8000/mcp")
+    logger.info("MCP endpoint (path): http://0.0.0.0:8000/mcp/<base64url(email:password)>")
     logger.info(f"Forwarding to: {ROHLIK_MCP_URL}")
     
     uvicorn.run(
@@ -194,4 +270,5 @@ if __name__ == "__main__":
         host="0.0.0.0",
         port=8000,
         log_level="info",
+        access_log=ACCESS_LOG_ENABLED,
     )

@@ -1,11 +1,11 @@
 # Rohlik MCP Proxy Server
 
-A Docker-based proxy MCP (Model Context Protocol) server for the Rohlik MCP service that forwards requests to `https://mcp.rohlik.cz/mcp` while automatically injecting authentication headers.
+A Docker-based proxy MCP (Model Context Protocol) server for the Rohlik MCP service that forwards requests to `https://mcp.rohlik.cz/mcp` while automatically injecting authentication headers from a base64url token in the URL path (or optional env fallback).
 
 ## Features
 
 - **Transparent Proxying**: Forwards MCP protocol messages between clients and the Rohlik MCP server
-- **Authentication Injection**: Automatically injects `rhl-email` and `rhl-pass` headers from environment variables
+- **Authentication Injection**: Automatically injects `rhl-email` and `rhl-pass` headers from a base64url path token (env fallback optional)
 - **SSE/Streaming Support**: Streams GET responses for real-time MCP sessions
 - **Docker-based**: Easy deployment with Docker and Docker Compose
 - **Health Monitoring**: Built-in health check endpoint
@@ -18,20 +18,15 @@ A Docker-based proxy MCP (Model Context Protocol) server for the Rohlik MCP serv
 
 ## Quick Start
 
-### 1. Clone and Configure
+### 1. Generate a base64url token
+
+Create a base64url-encoded token for `email:password`:
 
 ```bash
-# Copy the example environment file
-cp .env.example .env
-
-# Edit .env with your Rohlik credentials
-nano .env  # or use your preferred editor
-```
-
-Update the `.env` file with your credentials:
-```env
-RHL_EMAIL=your-email@gmail.com
-RHL_PASS=your-password
+python - <<'PY'
+import base64
+print(base64.urlsafe_b64encode(b"email@gmail.com:password").decode())
+PY
 ```
 
 ### 2. Build and Run with Docker Compose
@@ -51,7 +46,7 @@ docker-compose down
 ```
 
 The proxy server will be available at:
-- **MCP Endpoint**: `http://localhost:8000/mcp`
+- **MCP Endpoint**: `http://localhost:8000/mcp/<base64url-token>`
 - **Health Check**: `http://localhost:8000/health`
 - **Info**: `http://localhost:8000/`
 
@@ -65,8 +60,6 @@ docker build -t rohlik-mcp-proxy .
 docker run -d \
   --name rohlik-mcp-proxy \
   -p 8000:8000 \
-  -e RHL_EMAIL="email@gmail.com" \
-  -e RHL_PASS="vaseheslo" \
   rohlik-mcp-proxy
 
 # View logs
@@ -83,20 +76,25 @@ docker rm rohlik-mcp-proxy
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `RHL_EMAIL` | Yes | - | Your Rohlik account email |
-| `RHL_PASS` | Yes | - | Your Rohlik account password |
+| `RHL_EMAIL` | No | - | Optional fallback email (used when no path token is provided) |
+| `RHL_PASS` | No | - | Optional fallback password (used when no path token is provided) |
 | `ROHLIK_MCP_URL` | No | `https://mcp.rohlik.cz/mcp` | Rohlik MCP backend endpoint |
+
+### Base64url Path Token
+
+The proxy expects a URL path like `/mcp/<base64url(email:password)>`. Padding (`=`) is optional.
+If you set `RHL_EMAIL` and `RHL_PASS`, you can also use `/mcp` without a token.
 
 ### MCP Client Configuration
 
 Configure your MCP client (e.g., Claude Desktop, ChatGPT) to connect to the proxy.
-No additional proxy authentication is required; credentials are injected server-side:
+Use the base64url token in the URL path:
 
 ```json
 {
   "mcpServers": {
     "rohlik": {
-      "url": "http://localhost:8000/mcp",
+      "url": "http://localhost:8000/mcp/<base64url-token>",
       "transport": "streamable-http"
     }
   }
@@ -108,7 +106,7 @@ Or for `fastmcp` client:
 Or using MCP Inspector:
 
 ```bash
-npx @modelcontextprotocol/inspector http://localhost:8000/mcp
+npx @modelcontextprotocol/inspector http://localhost:8000/mcp/<base64url-token>
 ```
 
 ## Development
@@ -121,10 +119,6 @@ pip install uv
 
 # Install dependencies
 uv pip install -e .
-
-# Set environment variables
-export RHL_EMAIL="your-email@gmail.com"
-export RHL_PASS="your-password"
 
 # Run the proxy server
 python proxy_server.py
@@ -145,9 +139,9 @@ rohlik-mcp-proxy/
 
 ## How It Works
 
-1. **Client Connection**: MCP client connects to the proxy at `/mcp` (GET for streaming, POST for calls)
+1. **Client Connection**: MCP client connects to the proxy at `/mcp/<base64url-token>` (GET for streaming, POST for calls)
 2. **Request Forwarding**: Proxy receives MCP requests from the client
-3. **Header Injection**: Proxy adds authentication headers (`rhl-email`, `rhl-pass`) to each request
+3. **Header Injection**: Proxy decodes the path token and adds authentication headers (`rhl-email`, `rhl-pass`)
 4. **Backend Communication**: Proxy forwards the authenticated request to Rohlik MCP server
 5. **Response Handling**: Proxy streams GET responses and returns POST/other responses
 6. **Bidirectional Flow**: Process repeats for all subsequent requests
@@ -178,7 +172,7 @@ Docker Compose automatically monitors this endpoint and restarts the container i
 - **Credentials Storage**: Never commit your `.env` file with real credentials to version control
 - **Network Security**: For production use, consider running the proxy behind a reverse proxy with HTTPS
 - **Access Control**: No additional authentication is enforced by the proxy; restrict access at the network or reverse proxy level
-- **Password Safety**: Credentials are passed via environment variables and HTTP headers (ensure HTTPS in production)
+- **Password Safety**: Credentials are passed via URL path and HTTP headers (ensure HTTPS and avoid logging full URLs in production)
 
 ## Troubleshooting
 
@@ -189,8 +183,8 @@ Docker Compose automatically monitors this endpoint and restarts the container i
 docker-compose logs rohlik-mcp-proxy
 
 # Common issues:
-# - Missing RHL_EMAIL or RHL_PASS environment variables
 # - Port 8000 already in use
+# - Invalid or missing base64 token in the URL path
 ```
 
 ### Connection refused
@@ -206,11 +200,11 @@ curl http://localhost:8000/health
 ### Rohlik authentication errors
 
 ```bash
-# Verify credentials are set correctly
-docker-compose exec rohlik-mcp-proxy env | grep RHL_
-
-# Update credentials in .env and restart
-docker-compose restart rohlik-mcp-proxy
+# Verify your base64url token decodes to email:password
+python - <<'PY'
+import base64
+print(base64.urlsafe_b64decode(b"<base64url-token>").decode())
+PY
 ```
 
 ## License

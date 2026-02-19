@@ -1,0 +1,25 @@
+services:
+  rohlik-mcp-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: rohlik-mcp-proxy:latest
+    container_name: rohlik-mcp-proxy
+    ports:
+      - "8000:8000"
+    environment:
+      # Optional: fallback credentials for /mcp (otherwise use /mcp/<base64url-token>)
+      # - RHL_EMAIL=${RHL_EMAIL}
+      # - RHL_PASS=${RHL_PASS}
+      # Optional: Override the Rohlik MCP endpoint
+      - ROHLIK_MCP_URL=${ROHLIK_MCP_URL:-https://mcp.rohlik.cz/mcp}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+    labels:
+      - "com.rohlik.mcp.proxy=true"
+      - "com.rohlik.mcp.version=0.1.0"
