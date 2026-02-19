@@ -167,6 +167,24 @@ curl http://localhost:8000/health
 
 Docker Compose automatically monitors this endpoint and restarts the container if it becomes unhealthy.
 
+## OAuth / OIDC protection (recommended for ChatGPT web UI)
+
+If your MCP client can only connect via a public URL (e.g. **ChatGPT web UI**), you should protect this proxy with OAuth/OIDC.
+
+This proxy can act as an OAuth **Resource Server**: it validates a **Bearer JWT** (`Authorization: Bearer …`) using a JWKS endpoint.
+
+### Environment variables
+
+- `OAUTH_REQUIRED` (default: `false`) — set to `true`/`1` to enforce auth on `/mcp*`
+- `OAUTH_JWKS_URL` — JWKS URL (e.g. `https://issuer/.well-known/jwks.json`)
+- `OAUTH_ISSUER` (optional) — expected `iss`
+- `OAUTH_AUDIENCE` (optional) — expected `aud`
+- `OAUTH_AUTH_SERVERS` (optional) — comma-separated auth server issuer URLs for discovery
+
+When enabled, unauthorized requests receive `401 Unauthorized`.
+
+The proxy also exposes `/.well-known/oauth-protected-resource` (RFC 9728) with basic metadata.
+
 ## Security Considerations
 
 - **Credentials Storage**: Never commit your `.env` file with real credentials to version control
